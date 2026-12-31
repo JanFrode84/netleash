@@ -6,11 +6,14 @@
 //! {"cmd": "interface", "name": "wlan0"}
 //! {"cmd": "limit", "app": "org.mozilla.firefox", "down": 2500000, "up": null}
 //! {"cmd": "limit", "app": null, "down": 10000000, "up": 1000000}
+//! {"cmd": "exclude_subnets", "subnets": ["192.168.0.0/16", "fd00::/64"]}
 //! {"cmd": "stop"}
 //! ```
 //!
 //! `app` is an app or service id as reported in samples; `null` limits every
 //! app together. Rates are bytes per second; `null` removes the limit.
+//! `exclude_subnets` replaces the IPv4/IPv6 CIDR exclusions from global
+//! limits. An empty list clears them. Per-app limits still apply.
 //!
 //! Events, one JSON object per line on stdout: `ready`, `sample` (once a
 //! second), `error` and `stopped`.

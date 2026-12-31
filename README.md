@@ -156,11 +156,18 @@ Commands, one per line on stdin:
 {"cmd": "interface", "name": "wlan0"}
 {"cmd": "limit", "app": "org.mozilla.firefox", "down": 2500000, "up": null}
 {"cmd": "limit", "app": null, "down": 10000000, "up": 1000000}
+{"cmd": "exclude_subnets", "subnets": ["192.168.0.0/16", "fd00::/64"]}
 {"cmd": "stop"}
 ```
 
 - `app` is an ID from the samples. `null` limits all apps together.
 - Rates are bytes per second. `null` removes that limit.
+- `exclude_subnets` replaces the IPv4 and IPv6 CIDR networks exempt from
+  global limits in both directions; per-app limits still apply, and accepted
+  packets are still counted. An empty list removes all exclusions.
+  Up to 256 distinct normalized networks are accepted; invalid lists leave
+  the active list unchanged. A prefix of 0 exempts the entire address family.
+  No networks are excluded by default.
 - Closing stdin stops netleash.
 
 Events, one per line on stdout:

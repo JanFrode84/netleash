@@ -22,12 +22,16 @@ use anyhow::{Context, Result, anyhow};
 use apps::{CGROUP_ROOT, Cgroup, Kind};
 use aya::{
     Ebpf,
-    maps::{Array, HashMap as BpfHashMap, MapData, PerCpuHashMap},
+    maps::{
+        Array, HashMap as BpfHashMap, MapData, PerCpuHashMap,
+        lpm_trie::{Key as LpmKey, LpmTrie},
+    },
     programs::{CgroupAttachMode, CgroupSkb, CgroupSkbAttachType, CgroupSock},
 };
 use limits::{Direction, GLOBAL_DOWN, GLOBAL_UP, MAX_RATE, Slots};
 use netleash_common::{
-    AppCounters, Bucket, BucketKey, Comm, Config, FlowCounters, FlowKey, ProcessKey,
+    AF_INET, AF_INET6, AppCounters, Bucket, BucketKey, Comm, Config, EXCLUSION_HEADER_BITS,
+    EXCLUSION_KEY_BYTES, FlowCounters, FlowKey, ProcessKey, exclusion_key,
 };
 use protocol::{Command, Connection, Event, Rates, Sample};
 use std::{
@@ -50,6 +54,8 @@ struct Maps {
     flows: BpfHashMap<MapData, FlowKey, FlowCounters>,
     cgroup_buckets: BpfHashMap<MapData, BucketKey, u32>,
     buckets: Array<MapData, Bucket>,
+    exclude_gen: Array<MapData, u32>,
+    excluded_nets: LpmTrie<MapData, [u8; EXCLUSION_KEY_BYTES], u32>,
     // LRU maps, read through the plain kinds too.
     process_stats: PerCpuHashMap<MapData, ProcessKey, AppCounters>,
     process_names: BpfHashMap<MapData, u32, Comm>,
@@ -92,6 +98,8 @@ fn load() -> Result<(Ebpf, Maps)> {
         flows: BpfHashMap::try_from(take("flows")?)?,
         cgroup_buckets: BpfHashMap::try_from(take("cgroup_buckets")?)?,
         buckets: Array::try_from(take("buckets")?)?,
+        exclude_gen: Array::try_from(take("exclude_gen")?)?,
+        excluded_nets: LpmTrie::try_from(take("excluded_nets")?)?,
         process_stats: PerCpuHashMap::try_from(take("process_stats")?)?,
         process_names: BpfHashMap::try_from(take("process_names")?)?,
     };
@@ -168,6 +176,22 @@ fn ifindex(name: &str) -> Result<u32> {
         .flatten()
         .and_then(|index| index.trim().parse().ok())
         .ok_or_else(|| anyhow!("no network interface named {name}"))
+}
+
+/// Encode a normalized subnet for the longest-prefix-match trie.
+fn subnet_lpm_key(generation: u32, subnet: subnets::Subnet) -> LpmKey<[u8; EXCLUSION_KEY_BYTES]> {
+    let (family, remote) = match subnet.address {
+        IpAddr::V4(ip) => {
+            let mut remote = [0; 16];
+            remote[..4].copy_from_slice(&ip.octets());
+            (AF_INET, remote)
+        }
+        IpAddr::V6(ip) => (AF_INET6, ip.octets()),
+    };
+    LpmKey::new(
+        EXCLUSION_HEADER_BITS + u32::from(subnet.prefix),
+        exclusion_key(generation, family, remote),
+    )
 }
 
 fn remote_address(key: &FlowKey) -> IpAddr {
@@ -321,13 +345,42 @@ impl Helper {
         Ok(())
     }
 
+    /// Replace the global exclusions. Stage a new generation, then switch
+    /// the selector only after all inserts succeed. A failed update leaves
+    /// the active generation intact; stale entries are cleaned on retry.
+    fn set_exclusions(&mut self, values: &[String]) -> Result<()> {
+        let subnets = subnets::parse_subnets(values)?;
+        let active = self.maps.exclude_gen.get(&0, 0)?;
+        let next = active
+            .checked_add(1)
+            .context("exclusion generation exhausted")?;
+
+        let keys: Vec<_> = self
+            .maps
+            .excluded_nets
+            .keys()
+            .collect::<std::result::Result<_, _>>()?;
+        for key in keys {
+            if key.data()[..4] != active.to_be_bytes() {
+                self.maps.excluded_nets.remove(&key)?;
+            }
+        }
+
+        for subnet in subnets {
+            let key = subnet_lpm_key(next, subnet);
+            self.maps.excluded_nets.insert(&key, &1, 0)?;
+        }
+
+        self.maps.exclude_gen.set(0, &next, 0)?;
+        Ok(())
+    }
+
     /// Apply a command; returns false when the helper should stop.
     fn command(&mut self, command: Command) -> Result<bool> {
         match command {
             Command::Stop => return Ok(false),
             Command::ExcludeSubnets { subnets } => {
-                let _validated = subnets::parse_subnets(&subnets)?;
-                anyhow::bail!("subnet exclusions are not implemented yet");
+                self.set_exclusions(&subnets)?;
             }
             Command::Interface { name } => {
                 let index = ifindex(&name)?;
@@ -692,6 +745,8 @@ mod tests {
             "flows",
             "cgroup_buckets",
             "buckets",
+            "exclude_gen",
+            "excluded_nets",
             "socket_owners",
             "process_names",
             "process_stats",
@@ -723,6 +778,40 @@ mod tests {
             }
         }
         assert!(atomics > 0, "the token buckets use atomics");
+    }
+
+    #[test]
+    fn subnet_trie_keys_include_generation_family_and_prefix() {
+        let subnet = |value| subnets::Subnet::parse(value).unwrap();
+        let v4 = subnet_lpm_key(7, subnet("192.168.2.11/16"));
+        assert_eq!(v4.prefix_len(), 56);
+        assert_eq!(&v4.data()[..5], &[0, 0, 0, 7, AF_INET]);
+        assert_eq!(&v4.data()[5..9], &[192, 168, 0, 0]);
+        assert_eq!(&v4.data()[9..], &[0; 12]);
+
+        let v6 = subnet_lpm_key(8, subnet("fd00::1234/64"));
+        assert_eq!(v6.prefix_len(), 104);
+        assert_eq!(&v6.data()[..5], &[0, 0, 0, 8, AF_INET6]);
+        assert_eq!(
+            &v6.data()[5..],
+            &"fd00::".parse::<Ipv6Addr>().unwrap().octets()
+        );
+
+        assert_eq!(subnet_lpm_key(1, subnet("0.0.0.0/0")).prefix_len(), 40);
+        assert_eq!(subnet_lpm_key(1, subnet("::/0")).prefix_len(), 40);
+        assert_eq!(
+            subnet_lpm_key(1, subnet("192.168.2.11/32")).prefix_len(),
+            72
+        );
+        assert_eq!(subnet_lpm_key(1, subnet("fd00::1/128")).prefix_len(), 168);
+        assert_ne!(
+            v4.data(),
+            subnet_lpm_key(8, subnet("192.168.0.0/16")).data()
+        );
+        assert_ne!(
+            subnet_lpm_key(1, subnet("0.0.0.0/0")).data(),
+            subnet_lpm_key(1, subnet("::/0")).data()
+        );
     }
 
     #[test]

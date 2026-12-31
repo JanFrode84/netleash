@@ -50,7 +50,7 @@ impl Subnet {
     }
 }
 
-pub const MAX_SUBNETS: usize = 256;
+pub use netleash_common::MAX_SUBNETS;
 
 /// Validate and normalize the entire list before applying exclusions.
 /// Duplicate networks are removed while preserving input order.
