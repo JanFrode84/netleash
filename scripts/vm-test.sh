@@ -241,6 +241,18 @@ check "IPv6 download remains limited" "within $R 3000000"
 R=$(traffic "$APP_B" up fd00::2 15000000)
 check "IPv6 upload remains limited" "within $R 3000000"
 
+# Only the remote address counts, in both directions.
+send '{"cmd":"exclude_subnets","subnets":["10.9.0.1/32","fd00::1/128"]}'
+sleep 1
+R=$(traffic "$APP_A" down 10.9.0.2 15000000)
+check "excluding the local address leaves downloads limited" "within $R 3000000"
+R=$(traffic "$APP_B" up fd00::2 15000000)
+check "excluding the local address leaves uploads limited" "within $R 3000000"
+send '{"cmd":"exclude_subnets","subnets":["10.9.0.2/32"]}'
+sleep 1
+R=$(traffic "$APP_A" up 10.9.0.2 100000000)
+check "excluding the remote address alone is enough" "[ $R -gt 20000000 ]"
+
 # Run both families concurrently; excluded traffic must not starve the limit.
 traffic "$APP_A" down 10.9.0.2 500000000 > "$OUT/excluded-rate" &
 EXCLUDED_PID=$!

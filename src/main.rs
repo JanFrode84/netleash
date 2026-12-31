@@ -55,7 +55,7 @@ struct Maps {
     cgroup_buckets: BpfHashMap<MapData, BucketKey, u32>,
     buckets: Array<MapData, Bucket>,
     exclude_gen: Array<MapData, u32>,
-    excluded_nets: LpmTrie<MapData, [u8; EXCLUSION_KEY_BYTES], u32>,
+    excluded_nets: LpmTrie<MapData, [u8; EXCLUSION_KEY_BYTES], u8>,
     // LRU maps, read through the plain kinds too.
     process_stats: PerCpuHashMap<MapData, ProcessKey, AppCounters>,
     process_names: BpfHashMap<MapData, u32, Comm>,
@@ -348,12 +348,17 @@ impl Helper {
     /// Replace the global exclusions. Stage a new generation, then switch
     /// the selector only after all inserts succeed. A failed update leaves
     /// the active generation intact; stale entries are cleaned on retry.
+    /// An empty list selects generation 0, which skips the lookup.
     fn set_exclusions(&mut self, values: &[String]) -> Result<()> {
         let subnets = subnets::parse_subnets(values)?;
         let active = self.maps.exclude_gen.get(&0, 0)?;
-        let next = active
-            .checked_add(1)
-            .context("exclusion generation exhausted")?;
+        let next = if subnets.is_empty() {
+            0
+        } else {
+            active
+                .checked_add(1)
+                .context("exclusion generation exhausted")?
+        };
 
         let keys: Vec<_> = self
             .maps

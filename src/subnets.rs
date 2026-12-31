@@ -18,6 +18,11 @@ impl Subnet {
 
         let address: IpAddr = address.parse().context("invalid IP address")?;
 
+        // `parse` alone would take "+0", which excludes everything.
+        ensure!(
+            prefix.bytes().all(|b| b.is_ascii_digit()),
+            "invalid CIDR prefix"
+        );
         let prefix: u8 = prefix.parse().context("invalid CIDR prefix")?;
 
         // Normalize the address to the network boundary.
@@ -171,6 +176,7 @@ mod tests {
             "192.168.1.1",
             "192.168.1.1/33",
             "192.168.1.1/-1",
+            "192.168.1.1/+0",
             "192.168.1.1/",
             "192.168.1.1/24/16",
             "192.168.256.1/24",

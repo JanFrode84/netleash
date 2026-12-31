@@ -117,13 +117,14 @@ static CGROUP_BUCKETS: HashMap<BucketKey, u32> = HashMap::with_max_entries(16384
 #[map(name = "buckets")]
 static BUCKETS: Array<Bucket> = Array::with_max_entries(MAX_BUCKETS, 0);
 
-/// The current exclusion generation; zero initially means no exclusions.
+/// The current exclusion generation; zero means no exclusions.
 #[map(name = "exclude_gen")]
 static EXCLUDE_GEN: Array<u32> = Array::with_max_entries(1, 0);
 
-/// Space for the active list and one staged or previous generation.
+/// Space for the active list and one staged or previous generation. The value
+/// is a byte because it follows the 21-byte key unaligned.
 #[map(name = "excluded_nets")]
-static EXCLUDED_NETS: LpmTrie<[u8; EXCLUSION_KEY_BYTES], u32> =
+static EXCLUDED_NETS: LpmTrie<[u8; EXCLUSION_KEY_BYTES], u8> =
     LpmTrie::with_max_entries((MAX_SUBNETS * 2) as u32, 0);
 
 /// Whether the packet's remote address is exempt from global limits.
