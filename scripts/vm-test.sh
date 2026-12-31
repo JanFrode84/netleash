@@ -190,12 +190,48 @@ check "global limit holds" "within $R 3000000"
 send '{"cmd":"limit","app":null,"down":null,"up":null}'
 
 # Global subnet exclusions: both directions and address families.
+# Read complete JSON events; a sample may be written concurrently.
+subnet_reply() { # expected type, request id
+ python3 - "$OUT/events.jsonl" "$1" "$2" <<'PYTEST'
+import json
+import sys
+from pathlib import Path
+
+path, expected, request_id = sys.argv[1:]
+events = []
+for line in Path(path).read_text().splitlines():
+    try:
+        events.append(json.loads(line))
+    except json.JSONDecodeError:
+        continue
+if expected == "ready":
+    ok = any(e.get("type") == "ready" and
+             "exclude_subnets" in e.get("features", []) for e in events)
+elif expected == "legacy":
+    # Exactly the successful correlated replies sent so far; legacy
+    # replacements must not emit acknowledgements.
+    ok = [e.get("request_id") for e in events
+          if e.get("type") == "subnets_updated"] == [1]
+elif expected == "legacy-error":
+    ok = any(e.get("type") == "error" and "request_id" not in e and
+             "invalid subnet: invalid-network" in e.get("message", "")
+             for e in events)
+else:
+    replies = [e for e in events if e.get("request_id") == int(request_id)]
+    ok = len(replies) == 1 and replies[0].get("type") == expected
+    if ok and expected == "error":
+        ok = "invalid subnet: invalid-network" in replies[0].get("message", "")
+sys.exit(0 if ok else 1)
+PYTEST
+}
+check "helper advertises subnet exclusions" "subnet_reply ready 0"
 send '{"cmd":"limit","app":null,"down":3000000,"up":3000000}'
 sleep 1
 R=$(traffic "$APP_A" up 10.9.0.2 15000000)
 check "global upload limit holds without exclusions" "within $R 3000000"
-send '{"cmd":"exclude_subnets","subnets":["10.9.0.0/24"]}'
+send '{"cmd":"exclude_subnets","request_id":1,"subnets":["10.9.0.0/24"]}'
 sleep 1
+check "subnet replacement acknowledges request 1" "subnet_reply subnets_updated 1"
 R=$(traffic "$APP_A" down 10.9.0.2 100000000)
 check "excluded IPv4 download bypasses global limit" "[ $R -gt 20000000 ]"
 R=$(traffic "$APP_A" up 10.9.0.2 100000000)
@@ -236,9 +272,13 @@ send '{"cmd":"limit","app":"org.example.Fetcher","down":null,"up":null}'
 sleep 1
 
 # An invalid replacement must preserve the entire active list.
-send '{"cmd":"exclude_subnets","subnets":["10.9.0.0/24","invalid-network"]}'
+send '{"cmd":"exclude_subnets","request_id":2,"subnets":["10.9.0.0/24","invalid-network"]}'
 sleep 1
 check "invalid subnet is reported" "grep -q 'invalid subnet: invalid-network' $OUT/events.jsonl"
+check "invalid replacement correlates error to request 2" "subnet_reply error 2"
+send '{"cmd":"exclude_subnets","subnets":["invalid-network"]}'
+sleep 1
+check "legacy invalid replacement has no request id" "subnet_reply legacy-error 0"
 R=$(traffic "$APP_A" down 10.9.0.2 100000000)
 check "invalid replacement preserves IPv4 exclusion" "[ $R -gt 20000000 ]"
 R=$(traffic "$APP_B" up fd00::2 100000000)
@@ -278,8 +318,10 @@ R=$(traffic "$APP_A" down 10.9.0.2 15000000)
 check "repeated replacements remove stale IPv4 exclusion" "within $R 3000000"
 R=$(traffic "$APP_B" down fd00::2 100000000)
 check "repeated replacements retain final IPv6 exclusion" "[ $R -gt 20000000 ]"
-send '{"cmd":"exclude_subnets","subnets":[]}'
+check "legacy replacements do not emit acknowledgements" "subnet_reply legacy 0"
+send '{"cmd":"exclude_subnets","request_id":3,"subnets":[]}'
 sleep 1
+check "clearing exclusions acknowledges request 3" "subnet_reply subnets_updated 3"
 R=$(traffic "$APP_B" down fd00::2 15000000)
 check "clearing exclusions restores global download limit" "within $R 3000000"
 R=$(traffic "$APP_A" up 10.9.0.2 15000000)

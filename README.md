@@ -168,6 +168,41 @@ Commands, one per line on stdin:
   Up to 256 distinct normalized networks are accepted; invalid lists leave
   the active list unchanged. A prefix of 0 exempts the entire address family.
   No networks are excluded by default.
+
+The helper advertises its protocol features in the ready event, for example:
+
+```json
+{"type": "ready", "version": "0.3.0", "features": ["exclude_subnets"]}
+```
+
+Check for `exclude_subnets` in `features` before using the command. An older
+helper may omit the field altogether; treat that as an empty feature list.
+The subnet command accepts an optional unsigned 64-bit integer `request_id`:
+
+```json
+{"cmd": "exclude_subnets", "request_id": 1, "subnets": ["192.168.0.0/16"]}
+```
+
+After activating the complete replacement list, the helper replies with:
+
+```json
+{"type": "subnets_updated", "request_id": 1}
+```
+
+If a well-formed command cannot be applied, its error carries the same id,
+for example:
+
+```json
+{"type": "error", "message": "invalid subnet: invalid-network", "request_id": 1}
+```
+
+The previous list stays active on a failed replacement. As with any update,
+in-flight packets may still observe an older generation during rapid changes.
+Clients should use distinct ids for outstanding requests (JavaScript clients
+should stay within the safe integer range) and handle timeout or helper exit.
+Omitting the id (or sending null) retains the old behavior: no success event,
+and errors have no id. Invalid JSON or malformed commands may produce a
+generic error without an id. Other commands are unchanged.
 - Closing stdin stops netleash.
 
 Events, one per line on stdout:

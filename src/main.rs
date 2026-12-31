@@ -379,7 +379,7 @@ impl Helper {
     fn command(&mut self, command: Command) -> Result<bool> {
         match command {
             Command::Stop => return Ok(false),
-            Command::ExcludeSubnets { subnets } => {
+            Command::ExcludeSubnets { subnets, .. } => {
                 self.set_exclusions(&subnets)?;
             }
             Command::Interface { name } => {
@@ -649,6 +649,7 @@ fn run() -> Result<()> {
 
     emit(&Event::Ready {
         version: env!("CARGO_PKG_VERSION").into(),
+        features: vec!["exclude_subnets"],
     });
     let mut next = Instant::now() + Duration::from_secs(1);
     loop {
@@ -656,15 +657,29 @@ fn run() -> Result<()> {
         match incoming.recv_timeout(wait) {
             Ok(line) if line.trim().is_empty() => {}
             Ok(line) => match serde_json::from_str::<Command>(&line) {
-                Ok(command) => match helper.command(command) {
-                    Ok(true) => {}
-                    Ok(false) => break,
-                    Err(error) => emit(&Event::Error {
-                        message: format!("{error:#}"),
-                    }),
-                },
+                Ok(command) => {
+                    // Only subnet replacements opt into a correlated reply.
+                    // Acknowledge only after the helper activates the new list.
+                    let request_id = match &command {
+                        Command::ExcludeSubnets { request_id, .. } => *request_id,
+                        _ => None,
+                    };
+                    match helper.command(command) {
+                        Ok(true) => {
+                            if let Some(request_id) = request_id {
+                                emit(&Event::SubnetsUpdated { request_id });
+                            }
+                        }
+                        Ok(false) => break,
+                        Err(error) => emit(&Event::Error {
+                            message: format!("{error:#}"),
+                            request_id,
+                        }),
+                    }
+                }
                 Err(error) => emit(&Event::Error {
                     message: format!("bad command: {error}"),
+                    request_id: None,
                 }),
             },
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -721,6 +736,7 @@ fn main() {
     if let Err(error) = run() {
         emit(&Event::Error {
             message: format!("{error:#}"),
+            request_id: None,
         });
         std::process::exit(1);
     }
