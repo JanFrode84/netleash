@@ -324,6 +324,9 @@ impl Helper {
     fn command(&mut self, command: Command) -> Result<bool> {
         match command {
             Command::Stop => return Ok(false),
+            Command::ExcludeSubnets { .. } => {
+                anyhow::bail!("subnet exclusions are not implemented yet");
+            }
             Command::Interface { name } => {
                 let index = ifindex(&name)?;
                 self.maps.config.set(

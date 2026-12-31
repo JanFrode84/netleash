@@ -29,6 +29,12 @@ pub enum Command {
         down: Option<u64>,
         up: Option<u64>,
     },
+    /// Replace the subnets excluded from global rate limits.
+    /// An empty list removes all exclusions.
+    #[serde(rename = "exclude_subnets")]
+    ExcludeSubnets {
+        subnets: Vec<String>,
+    },
     Stop,
 }
 
@@ -139,6 +145,30 @@ mod tests {
         );
         assert_eq!(parse(r#"{"cmd":"stop"}"#), Command::Stop);
         assert!(serde_json::from_str::<Command>(r#"{"cmd":"nope"}"#).is_err());
+    }
+
+    #[test]
+    fn parses_subnet_exclusions() {
+        let parse = |s: &str| serde_json::from_str::<Command>(s).unwrap();
+
+        assert_eq!(
+            parse(r#"{"cmd":"exclude_subnets","subnets":["192.168.1.0/24","fd00::/64"]}"#),
+            Command::ExcludeSubnets {
+                subnets: vec!["192.168.1.0/24".into(), "fd00::/64".into()],
+            }
+        );
+
+        assert_eq!(
+            parse(r#"{"cmd":"exclude_subnets","subnets":[]}"#),
+            Command::ExcludeSubnets { subnets: vec![] }
+        );
+
+        assert!(serde_json::from_str::<Command>(r#"{"cmd":"exclude_subnets"}"#).is_err());
+
+        assert!(
+            serde_json::from_str::<Command>(r#"{"cmd":"exclude_subnets","subnets":[123]}"#)
+                .is_err()
+        );
     }
 
     #[test]
