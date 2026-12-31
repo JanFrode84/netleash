@@ -16,6 +16,7 @@ mod limits;
 mod processes;
 mod protocol;
 mod qdisc;
+mod subnets;
 
 use anyhow::{Context, Result, anyhow};
 use apps::{CGROUP_ROOT, Cgroup, Kind};
@@ -324,7 +325,8 @@ impl Helper {
     fn command(&mut self, command: Command) -> Result<bool> {
         match command {
             Command::Stop => return Ok(false),
-            Command::ExcludeSubnets { .. } => {
+            Command::ExcludeSubnets { subnets } => {
+                let _validated = subnets::parse_subnets(&subnets)?;
                 anyhow::bail!("subnet exclusions are not implemented yet");
             }
             Command::Interface { name } => {
